@@ -6,7 +6,7 @@ import { ensureOneDynamicEngineSettingVisible } from './dynamicEngineOptions.js'
 import { setIsExternalEngineSettingActive } from './externalEngine.js';
 import { setProfileBubbleStatus } from './profiles.js';
 import { startPictureInPicture, closeAnalysisWindow, closeFloatingPanel } from './pip.js';
-import { getInputValue } from './domInputs.js';
+import { getInputValue, initializeSettingInputElem } from './domInputs.js';
 import { initMediaSession } from './media.js';
 import { setThemeColorHex } from '../gui.js';
 import { updateCustomBackgroundControls, setCustomBackgroundBlur } from './customBackground.js';
@@ -132,6 +132,30 @@ export function runSettingChangeObserver(inputElem, delayMs = 0, wasCalledByUpda
                 normalEloInput.removeAttribute('disabled');
             } else if(value !== 'lc0') {
                 advancedEloEnableInput.removeAttribute('disabled');
+            }
+
+            // Berserk's WASM build has no stop, so its worker caps search
+            // depth at 20. Keep the Advanced Elo Depth input honest: it only
+            // accepts up to 20 while Berserk is the selected engine, and goes
+            // back to 500 for any other engine.
+            const berserkDepthMax = value === 'berserk' ? 20 : 500;
+            const depthBetween = `1-${berserkDepthMax}`;
+
+            if(advancedEloDepthInput && advancedEloDepthInput.dataset.between !== depthBetween) {
+                advancedEloDepthInput.dataset.between = depthBetween;
+
+                const depthTitle = advancedEloDepthInput.parentElement?.querySelector('.input-title');
+
+                if(depthTitle) depthTitle.textContent = `Depth (${depthBetween})`;
+
+                // Re-read the new bounds (the clamp range is captured at init)
+                // without resetting the current value to its default.
+                initializeSettingInputElem(advancedEloDepthInput, true);
+
+                if(value === 'berserk' && Number(advancedEloDepthInput.value) > berserkDepthMax) {
+                    advancedEloDepthInput.value = berserkDepthMax;
+                    advancedEloDepthInput.dispatchEvent(new Event('change', { bubbles: true }));
+                }
             }
 
             break;

@@ -141,7 +141,9 @@ let pipBackgroundTheme = null;
 function getPipBackground() {
     const width = pipCanvas.width - pipEvalBarWidth;
     const height = pipCanvas.height;
-    const theme = pipData.themeColorHex || '#5f8895';
+    // The floating panel background is always black, independent of the app
+    // theme color (pipData.themeColorHex).
+    const theme = '#000000';
 
     if(
         pipBackgroundCanvas?.width === width
@@ -696,7 +698,7 @@ async function refreshPipView() {
     } else {
         ctxQueue.push([
             'fillStyle',
-            pipData.themeColorHex || '#5f8895'
+            '#000000'
         ]);
         ctxQueue.push([
             'fillRect',

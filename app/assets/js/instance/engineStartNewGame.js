@@ -49,7 +49,12 @@ async function startWithDynamicOptions(variant, engineName, profile, isCurrentSt
         toast.warning(msg, 5000);
     }
 
-    profileVariables.searchDepth = advancedEloDepth;
+    // Berserk's WASM build has no stop, so its worker caps search depth at 20.
+    // Clamp here too so a value saved before the settings cap (or a stale
+    // profile) can never ask for more than the engine can actually search.
+    profileVariables.searchDepth = engineName === 'berserk' && advancedEloDepth != null
+        ? Math.min(advancedEloDepth, 20)
+        : advancedEloDepth;
     profileVariables.engineNodes = engineNodes;
 
     if(engineNodes > 0) {
