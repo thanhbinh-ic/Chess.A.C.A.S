@@ -107,7 +107,12 @@ function CREATE_BOARD_DRAWER_MOVE_OBJ(
             // Position this move was calculated for. The userscript uses it
             // to refuse Auto Move packets that arrive after the board has
             // already moved on to a newer position.
-            fen: move.fen ?? null
+            fen: move.fen ?? null,
+            // Side to move this packet was calculated for. Userscript filters
+            // wrong-side packets even when piece placement still matches.
+            turn: move.turn
+                ?? (typeof move.fen === 'string' ? move.fen.split(' ')[1] : null)
+                ?? null
         }
     };
 }
