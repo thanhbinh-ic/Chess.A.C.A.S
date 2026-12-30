@@ -80,7 +80,7 @@
 // @require     https://update.greasyfork.org/scripts/470417/UniversalBoardDrawerjs.js?acasv=2
 // @require     https://update.greasyfork.org/scripts/591079/1919285/AutomaticMove.js
 // @icon        https://raw.githubusercontent.com/thanhbinh-ic/Chess.A.C.A.S/main/assets/images/logo-192.png
-// @version     2.5.7-direct-app
+// @version     2.5.8-automove-guard
 // @note        Local window-fix build: analysis opens in a normal popup window (NOT Picture-in-Picture), so YouTube video PiP keeps its single PiP slot. Do not re-add @updateURL or GreasyFork will overwrite this fix. Backend switched to Vercel https://chessacas.vercel.app (repo thanhbinh-ic/Chess.A.C.A.S, patched Floating Panel). 2.5.5: move arrows are built before old ones are cleared, failed draws retry and are restored on focus, so a packet arriving while clicking another window can no longer lose the arrows until the next move. 2.5.7: new 'Open App Directly' setting (Miscellaneous panel in the app) - when ON, a detected game opens the app page (/app/) directly instead of the landing page.
 // @namespace   HKR
 // @author      HKR
@@ -1040,10 +1040,18 @@ function handleAutoMove(markings) {
         return;
     }
 
+    // A packet calculated for a previous position can arrive after fast
+    // moves have already changed the board. Acting on it would click a
+    // stale move and, via stopAll(), cancel the pending Auto Move for the
+    // current position, stalling Auto Move until the next position change.
+    // Compare piece placement only: turn-reversed analysis FENs share it.
+    const currentBasicFen = gameState?.fen?.basic || getFen(true);
+
     const filteredMarkings = markings.filter(marking =>
         marking?.category === 'move' &&
         !marking.isOpponent &&
-        !marking.isFuture
+        !marking.isFuture &&
+        (!marking.fen || !currentBasicFen || marking.fen.split(' ')[0] === currentBasicFen)
     );
 
     if(!filteredMarkings.length) {

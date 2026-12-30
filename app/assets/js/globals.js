@@ -103,7 +103,11 @@ function CREATE_BOARD_DRAWER_MOVE_OBJ(
 
             // Identification
             profileID,
-            category
+            category,
+            // Position this move was calculated for. The userscript uses it
+            // to refuse Auto Move packets that arrive after the board has
+            // already moved on to a newer position.
+            fen: move.fen ?? null
         }
     };
 }

@@ -644,12 +644,16 @@ export default class AcasInstance {
         const profileStopCalculating = p => {
             const profileVariables = this.pV[p];
             const calculation = profileVariables?.pendingCalculations.find(x => !x.finished);
-            if(!calculation || calculation.stopRequested || profileVariables.recoveringSearch) return;
+            if(!calculation || profileVariables.recoveringSearch) return;
+            // A stop requested while position/go were still being sent was
+            // recorded but never actually sent; allow a later call to send it.
+            if(calculation.stopRequested && calculation.stopSent) return;
 
             calculation.stopRequested = true;
             clearTimeout(profileVariables.currentMovetimeTimeout);
             // A search still sending its position/go will either cancel or stop after go is sent.
             if(profileVariables.useExternalChessEngine && calculation.goSent === false) return;
+            calculation.stopSent = true;
             this.sendMsgToEngine('stop', p).catch(console.error);
 
             if(profileVariables.useExternalChessEngine) {
@@ -1258,6 +1262,95 @@ export default class AcasInstance {
             });
     }
 
+    // Auto Move is purely event-driven: a position change triggers a
+    // calculation, and the resulting markings packet triggers the move.
+    // When moves happen faster than the engine calculates, a wakeup can be
+    // lost (superseded board update, deduped FEN, stale packet), leaving an
+    // idle engine, no suggestions for the current position, and Auto Move
+    // stalled until the user navigates back and forth. This watchdog heals
+    // that state by retriggering the calculation, at most a few times per
+    // position so terminal positions cannot loop forever.
+    async autoMoveWatchdog() {
+        if(this.instanceClosed || !this.currentFen || this.autoMoveWatchdogRunning) return;
+
+        const fen = this.currentFen;
+        const now = Date.now();
+
+        if(this.autoMoveWatchdogFen !== fen) {
+            this.autoMoveWatchdogFen = fen;
+            this.autoMoveWatchdogFenSince = now;
+            this.autoMoveWatchdogAttempts = 0;
+            this.autoMoveWatchdogLastAttempt = 0;
+            return;
+        }
+
+        // Give the normal event-driven path time to finish first.
+        if(now - this.autoMoveWatchdogFenSince < 2500) return;
+        if(this.autoMoveWatchdogAttempts >= 3) return;
+        if(now - this.autoMoveWatchdogLastAttempt < 4000) return;
+
+        this.autoMoveWatchdogRunning = true;
+
+        try {
+            for(const profileName of Object.keys(this.pV)) {
+                const variables = this.pV[profileName];
+                if(!variables || this.instanceClosed || this.currentFen !== fen) return;
+                // Suggestions already produced for this position: not stalled.
+                if(variables.hintCandidates?.fen === fen) continue;
+                if(!variables.engineSettingsReady) continue;
+
+                const [engineEnabled, autoMove, movesOnDemand, alwaysMyTurn] = await Promise.all([
+                    this.getConfigValue(this.configKeys.engineEnabled, profileName),
+                    this.getConfigValue(this.configKeys.autoMove, profileName),
+                    this.getConfigValue(this.configKeys.movesOnDemand, profileName),
+                    this.getConfigValue(this.configKeys.alwaysMyTurn, profileName)
+                ]);
+
+                if(!engineEnabled || !autoMove || movesOnDemand) continue;
+                if(this.instanceClosed || this.currentFen !== fen) return;
+                if(!alwaysMyTurn && !(await this.isPlayerTurn(profileName))) continue;
+                if(this.instanceClosed || this.currentFen !== fen) return;
+
+                const calculation = variables.pendingCalculations.find(x => !x.finished);
+
+                if(calculation) {
+                    const calculationAge = Date.now() - (calculation.startedAt || 0);
+                    // Search still running for a previous position: its stop
+                    // was lost or never took effect, so no bestmove is coming
+                    // for the current position. Force the stop again; the
+                    // resulting bestmove retriggers calculation of this FEN.
+                    const isStaleSearch = calculation.fen !== fen && calculationAge > 3000;
+                    // Search for this position running far beyond any normal
+                    // Auto Move wait with no suggestions yet: stop it so the
+                    // engine returns its best move so far instead of stalling.
+                    const isOverlongSearch = calculation.fen === fen && calculationAge > 15000;
+
+                    if(!isStaleSearch && !isOverlongSearch) continue;
+
+                    this.autoMoveWatchdogAttempts++;
+                    this.autoMoveWatchdogLastAttempt = Date.now();
+
+                    if(this.debugLogsEnabled)
+                        console.warn('[Auto Move watchdog] Stopping stalled search', { profileName, fen, calculationFen: calculation.fen, calculationAge });
+
+                    this.engineStopCalculating(profileName, 'Auto Move watchdog: stalled search');
+                    break;
+                }
+
+                this.autoMoveWatchdogAttempts++;
+                this.autoMoveWatchdogLastAttempt = Date.now();
+
+                if(this.debugLogsEnabled)
+                    console.warn('[Auto Move watchdog] Retriggering calculation for stalled position', { profileName, fen });
+
+                this.calculateBestMoves(fen, { specificProfileName: profileName }).catch(console.error);
+                break;
+            }
+        } finally {
+            this.autoMoveWatchdogRunning = false;
+        }
+    }
+
     startInterfacePolling() {
         if(this.interfacePollingActive) return;
 
@@ -1268,6 +1361,8 @@ export default class AcasInstance {
                 this.interfacePollingActive = false;
                 return;
             }
+
+            this.autoMoveWatchdog().catch(console.error);
 
             const additionalInfoElem = this.instanceElem?.querySelector('.instance-additional-info');
             const lastActiveEnginesAmount = this.activeEnginesAmount;
