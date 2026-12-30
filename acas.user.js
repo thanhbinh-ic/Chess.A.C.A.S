@@ -80,7 +80,7 @@
 // @require     https://update.greasyfork.org/scripts/470417/UniversalBoardDrawerjs.js?acasv=2
 // @require     https://update.greasyfork.org/scripts/591079/1919285/AutomaticMove.js
 // @icon        https://raw.githubusercontent.com/thanhbinh-ic/Chess.A.C.A.S/main/assets/images/logo-192.png
-// @version     2.5.8-automove-guard
+// @version     2.5.9-automove-watchdog
 // @note        Local window-fix build: analysis opens in a normal popup window (NOT Picture-in-Picture), so YouTube video PiP keeps its single PiP slot. Do not re-add @updateURL or GreasyFork will overwrite this fix. Backend switched to Vercel https://chessacas.vercel.app (repo thanhbinh-ic/Chess.A.C.A.S, patched Floating Panel). 2.5.5: move arrows are built before old ones are cleared, failed draws retry and are restored on focus, so a packet arriving while clicking another window can no longer lose the arrows until the next move. 2.5.7: new 'Open App Directly' setting (Miscellaneous panel in the app) - when ON, a detected game opens the app page (/app/) directly instead of the landing page.
 // @namespace   HKR
 // @author      HKR
@@ -1079,9 +1079,82 @@ function handleAutoMove(markings) {
 
         const move = [marking.from, marking.to];
 
+        lastAutoMoveAttemptFen = gameState?.fen?.basic || null;
+        lastAutoMoveAttemptAt = Date.now();
+
         makeMove(profileID, move, isLegit);
     }
 }
+
+// Auto Move stall watchdog (userscript side). The GUI watchdog cannot see
+// a board change that never reached it, and a lost markings packet or a
+// failed click leaves the board unchanged with nobody retrying. Poll the
+// board: if the position is stable but no markings packet arrived for it,
+// re-detect/resend the position; if a packet arrived and Auto Move was
+// attempted long ago on the player's turn without the board changing,
+// retry the move. Bounded attempts per position.
+let lastAutoMoveAttemptFen = null;
+let lastAutoMoveAttemptAt = 0;
+let watchdogBasicFen = null;
+let watchdogFenSince = 0;
+let watchdogResendAttempts = 0;
+let watchdogLastResendAt = 0;
+let watchdogMoveRetries = 0;
+
+setInterval(() => {
+    try {
+        if(!chessBoardElem || isUserMouseDown) return;
+
+        const domBasicFen = getFen(true);
+        if(!domBasicFen || isPawnOnPromotionSquareFen(domBasicFen)) return;
+
+        const now = Date.now();
+
+        if(watchdogBasicFen !== domBasicFen) {
+            watchdogBasicFen = domBasicFen;
+            watchdogFenSince = now;
+            watchdogResendAttempts = 0;
+            watchdogLastResendAt = 0;
+            watchdogMoveRetries = 0;
+            return;
+        }
+
+        const stableMs = now - watchdogFenSince;
+        if(stableMs < 3000) return;
+
+        const stateBasicFen = gameState?.fen?.basic;
+        const packetBasicFen = lastMoveMarkingsFen?.split(' ')[0];
+
+        // Board changed but game state or the GUI never caught up.
+        if(stateBasicFen !== domBasicFen || packetBasicFen !== domBasicFen) {
+            if(watchdogResendAttempts >= 3 || now - watchdogLastResendAt < 4000) return;
+
+            watchdogResendAttempts++;
+            watchdogLastResendAt = now;
+
+            if(stateBasicFen !== domBasicFen) {
+                lastAllowedFen = '';
+                lastRejectedFen = '';
+                determineBoardPositionValidity();
+            } else {
+                CommLink.commands.updateBoardFen();
+            }
+
+            return;
+        }
+
+        // Markings arrived and Auto Move was attempted, but the board has
+        // not changed since: the click likely failed. Retry on own turn.
+        if(lastAutoMoveAttemptFen === domBasicFen
+            && gameState?.turn && gameState.turn === getPlayerColor()
+            && now - lastAutoMoveAttemptAt > 8000
+            && watchdogMoveRetries < 2
+            && Array.isArray(lastMoveMarkings) && lastMoveMarkings.length) {
+            watchdogMoveRetries++;
+            handleAutoMove(lastMoveMarkings);
+        }
+    } catch(e) { }
+}, 1000);
 
 const feedbackVisualRevisions = new Map();
 

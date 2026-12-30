@@ -1295,9 +1295,14 @@ export default class AcasInstance {
             for(const profileName of Object.keys(this.pV)) {
                 const variables = this.pV[profileName];
                 if(!variables || this.instanceClosed || this.currentFen !== fen) return;
-                // Suggestions already produced for this position: not stalled.
-                if(variables.hintCandidates?.fen === fen) continue;
-                if(!variables.engineSettingsReady) continue;
+                const fenStableMs = now - this.autoMoveWatchdogFenSince;
+                const hasCurrentHints = variables.hintCandidates?.fen === fen;
+                // Suggestions already produced: only act after a long stall
+                // on the player's own turn (packet lost or click failed).
+                if(hasCurrentHints && fenStableMs < 8000) continue;
+                // Engine still starting/restarting: give it time, then let
+                // calculateBestMoves drive its recovery path below.
+                if(!variables.engineSettingsReady && fenStableMs < 8000) continue;
 
                 const [engineEnabled, autoMove, movesOnDemand, alwaysMyTurn] = await Promise.all([
                     this.getConfigValue(this.configKeys.engineEnabled, profileName),
@@ -1309,6 +1314,11 @@ export default class AcasInstance {
                 if(!engineEnabled || !autoMove || movesOnDemand) continue;
                 if(this.instanceClosed || this.currentFen !== fen) return;
                 if(!alwaysMyTurn && !(await this.isPlayerTurn(profileName))) continue;
+                if(this.instanceClosed || this.currentFen !== fen) return;
+                // Recalculating despite existing hints is only for a stalled
+                // Auto Move on the player's actual turn, never while waiting
+                // for the opponent.
+                if(hasCurrentHints && fen.split(' ')[1] !== await this.getPlayerColor(profileName)) continue;
                 if(this.instanceClosed || this.currentFen !== fen) return;
 
                 const calculation = variables.pendingCalculations.find(x => !x.finished);
@@ -1330,6 +1340,7 @@ export default class AcasInstance {
                     this.autoMoveWatchdogAttempts++;
                     this.autoMoveWatchdogLastAttempt = Date.now();
 
+                    logActivity('warning', `Auto Move watchdog: stopping stalled search (profile ${profileName}, search age ${calculationAge}ms).`, { instanceID: this.instanceID, profile: profileName });
                     if(this.debugLogsEnabled)
                         console.warn('[Auto Move watchdog] Stopping stalled search', { profileName, fen, calculationFen: calculation.fen, calculationAge });
 
@@ -1340,6 +1351,7 @@ export default class AcasInstance {
                 this.autoMoveWatchdogAttempts++;
                 this.autoMoveWatchdogLastAttempt = Date.now();
 
+                logActivity('warning', `Auto Move watchdog: retriggering calculation for stalled position (profile ${profileName}, engine ready: ${Boolean(variables.engineSettingsReady)}, hints present: ${hasCurrentHints}).`, { instanceID: this.instanceID, profile: profileName });
                 if(this.debugLogsEnabled)
                     console.warn('[Auto Move watchdog] Retriggering calculation for stalled position', { profileName, fen });
 
