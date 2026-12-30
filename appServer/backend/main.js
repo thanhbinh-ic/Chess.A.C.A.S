@@ -119,10 +119,15 @@ app.whenReady().then(() => {
 	ipcMain.handle('pickFile', async () => {
 		const result = await dialog.showOpenDialog(mainWindow, {
 			properties: ['openFile'],
-			filters: [{
-				name: 'Executables',
-				extensions: getExecutableExtensions()
-			}]
+			// Linux engine binaries normally have no file extension
+			// (e.g. "berserk", "stockfish"), so an extension filter
+			// would hide them in the picker. Show all files instead.
+			filters: os.platform() === 'linux'
+				? [{ name: 'All Files', extensions: ['*'] }]
+				: [{
+					name: 'Executables',
+					extensions: getExecutableExtensions()
+				}]
 		});
 
 		if(!result.canceled) return result.filePaths[0];
